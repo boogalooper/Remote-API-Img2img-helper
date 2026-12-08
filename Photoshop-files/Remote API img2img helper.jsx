@@ -22,6 +22,7 @@ var APP = {
     uuid: "03c3cc32-600d-4e47-ad5c-2b11c0f5f176",
     settingsFile: "Remote API img2img helper.desc",
     tempFolder: "Remote API img2img helper",
+    runtimePath: "JazzyScripts/RemoteApiImg2imgHelperRuntime/venv",
     startupFile: "state/startup.json",
     generatedLayerName: "generated image",
     dialogEnvKey: "remoteApiImg2imgHelperDialogMode",
@@ -32,7 +33,7 @@ var APP = {
         property: "generationSettings"
     }
 },
-    VER = "0.126",
+    VER = "0.127",
     SETTINGS_DATA_VERSION = 2,
     ACTION_DATA_VERSION = 5,
     // Отладочный флаг должен оставаться false в рабочей сборке. При true
@@ -44,7 +45,7 @@ var APP = {
     API_PORT_LISTEN = 6391,
     API_PROTOCOL = 2,
     API_APP_ID = "remote-api-img2img-helper",
-    API_BUILD_ID = "0.126-jazzyscripts-local-only",
+    API_BUILD_ID = "0.127-private-runtime",
     // Локальный listener поднимается сразу; этот таймаут включает подготовку обязательных зависимостей.
     START_TIMEOUT = 2 * 60 * 1000,
     SHORT_TIMEOUT = 8000,
@@ -1583,6 +1584,7 @@ function BridgeApi() {
     var self = this;
     this.isRunning = function () { return checkConnection(API_HOST, API_PORT_SEND); };
     this.initialize = function (progress, knownRunning) {
+        var pythonFile = findPythonModule();
         var deadline = (new Date()).getTime() + START_TIMEOUT,
             running = knownRunning === undefined ? self.isRunning() : !!knownRunning,
             runningInfo = null;
@@ -1613,8 +1615,6 @@ function BridgeApi() {
                 }
             }
         }
-        var pythonFile = findPythonModule();
-        if (!pythonFile) throw new Error(cardText(str.errPythonMissingA) + API_FILE + cardText(str.errPythonMissingB));
         if (progress) progress.setStage(str.progressStartPython, 3);
         clearStartupStatus();
         var launchStartedAt = (new Date()).getTime();
@@ -1790,19 +1790,14 @@ function BridgeApi() {
             .replace(/[\r\n]+/g, " ");
     }
     function findPythonModule() {
-        var base = (new File($.fileName)).parent,
-            candidates = [
-                // Рекомендуемая структура релиза: Python API и cards находятся
-                // в lib. Этот путь проверяется первым, чтобы старая копия API,
-                // случайно оставшаяся рядом с JSX, не получила приоритет.
-                new File(base.fsName + "/lib/" + API_FILE + ".pyw"),
-                new File(base.fsName + "/lib/" + API_FILE + ".py"),
-                // Плоская структура также поддерживается.
-                new File(base.fsName + "/" + API_FILE + ".pyw"),
-                new File(base.fsName + "/" + API_FILE + ".py")
-            ];
-        for (var i = 0; i < candidates.length; i++) if (candidates[i].exists) return candidates[i];
-        return null;
+        var root = remoteApiRuntimeFolder(), module = new File(root.fsName + "/" + API_FILE + ".pyw");
+        if (new Folder(root.parent.fsName + "/install.lock").exists)
+            throw new Error(cardText(str.errRuntimeInstalling));
+        if (!module.exists || !new File(root.fsName + "/Scripts/pythonw.exe").exists ||
+            !new File(root.fsName + "/launcher.vbs").exists || !new File(root.fsName + "/runtime_version.txt").exists ||
+            !new Folder(root.fsName + "/cards/providers").exists || !new Folder(root.fsName + "/cards/models").exists)
+            throw new Error(cardText(str.errRuntimeMissing) + "\n" + root.fsName);
+        return module;
     }
     function waitForConnection(timeout, progress, launchStartedAt) {
         var started = (new Date()).getTime(), lastStatus = null, lastStage = "";
@@ -1879,9 +1874,7 @@ function BridgeApi() {
         }
     }
     function startupStatusFile() {
-        var root = "";
-        try { root = String($.getenv("LOCALAPPDATA") || ""); } catch (_) { }
-        return root ? new File(root + "/JazzyScripts/" + APP.tempFolder + "/" + APP.startupFile) : null;
+        return new File(remoteApiRuntimeFolder().fsName + "/" + APP.startupFile);
     }
     function startupLogPath() {
         var statusFile = startupStatusFile();
@@ -2688,7 +2681,8 @@ function Locale() {
         errFlattenedSourceMissing: ["Не найден подготовленный объединённый слой.", "The prepared flattened layer is missing."], errSaveJpeg: ["Не удалось сохранить входной JPEG.", "Could not save the input JPEG."],
         errPlacedBounds: ["Не удалось определить границы вставленного изображения.", "Could not determine placed-image bounds."], errSelectionEmpty: ["Выделение пустое или находится вне документа.", "The selection is empty or outside the document."],
         errSelectionTooSmall: ["Выделение слишком маленькое. Минимальный размер:", "The selection is too small. Minimum size:"],
-        errPythonMissingA: ["Не найден ", "Could not find "], errPythonMissingB: [".pyw или .py рядом с JSX либо в подпапке lib.", ".pyw or .py next to JSX or in the lib subfolder."],
+        errRuntimeMissing: ["Python-окружение не установлено или повреждено. Запустите install_runtime.bat.", "The private Python runtime is missing or incomplete. Run install_runtime.bat."],
+        errRuntimeInstalling: ["Выполняется установка Python-окружения. Повторите запуск после её завершения.", "Runtime installation is in progress. Try again after it completes."],
         errPythonStartA: ["Не удалось запустить Python API на ", "Could not start Python API at "], errPythonStartB: [".", "."],
         errPythonExecute: ["Photoshop не смог запустить файл Python API.", "Photoshop could not launch the Python API file."],
         errPythonStartupDetails: ["Критическая ошибка запуска Python API.", "Critical Python API startup error."],
@@ -2894,22 +2888,11 @@ function jsonParse(text) {
     return eval("(" + text + ")");
 }
 
-// Shared launcher is created by install_runtime.bat inside SharedRuntime.
+function remoteApiRuntimeFolder() {
+    var local = $.getenv("LOCALAPPDATA");
+    if (!local) throw new Error("LOCALAPPDATA is not defined.");
+    return new Folder(local + "/" + APP.runtimePath);
+}
 function jazzyStartPython(moduleFile) {
-    if ($.os.toLowerCase().indexOf('windows') < 0) return moduleFile.execute();
-    var local = $.getenv('LOCALAPPDATA');
-    if (!local) return moduleFile.execute();
-    var root = local + '/JazzyScripts/SharedRuntime';
-    if (!new Folder(root + '/venv').exists) return moduleFile.execute();
-    var python = new File(root + '/venv/Scripts/pythonw.exe');
-    var launcher = new File(root + '/launcher.vbs');
-    if (!python.exists || !launcher.exists)
-        throw new Error('Shared Python is incomplete. Run install_runtime.bat.');
-    var previous = $.getenv('JAZZYSCRIPTS_SERVER');
-    try {
-        $.setenv('JAZZYSCRIPTS_SERVER', moduleFile.fsName);
-        return launcher.execute();
-    } finally {
-        $.setenv('JAZZYSCRIPTS_SERVER', previous || '');
-    }
+    return new File(moduleFile.parent.fsName + "/launcher.vbs").execute();
 }

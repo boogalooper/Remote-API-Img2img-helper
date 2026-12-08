@@ -29,7 +29,6 @@ import queue
 import re
 import shutil
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -46,8 +45,8 @@ API_RECEIVE_PORT = 6390
 API_REPLY_PORT = 6391
 API_PROTOCOL = 2
 API_APP_ID = "remote-api-img2img-helper"
-VERSION = "0.103"
-API_BUILD_ID = "0.126-jazzyscripts-local-only"
+VERSION = "0.104"
+API_BUILD_ID = "0.127-private-runtime"
 MAX_API_MESSAGE = 32 * 1024 * 1024
 IDLE_TIMEOUT_SECONDS = 15 * 60
 TEMP_MAX_AGE_SECONDS = 24 * 60 * 60
@@ -63,41 +62,9 @@ APP_NAME = APP["name"]
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 
-def _find_cards_dir() -> Path:
-    """Find bundled cards for both supported installation layouts.
-
-    Supported layouts:
-      1. <jsx>/lib/api-img2img.pyw + <jsx>/lib/cards
-      2. <jsx>/api-img2img.pyw + <jsx>/cards
-
-    Mixed layouts are accepted as a fallback to make manual installation less
-    fragile. The directory nearest to the Python API always has priority.
-    """
-    candidates = [
-        SCRIPT_DIR / "cards",
-        SCRIPT_DIR / "lib" / "cards",
-    ]
-    if SCRIPT_DIR.name.lower() == "lib":
-        candidates.append(SCRIPT_DIR.parent / "cards")
-
-    for candidate in candidates:
-        if (candidate / "providers").is_dir() and (candidate / "models").is_dir():
-            return candidate
-    return candidates[0]
-
-
-CARDS_DIR = _find_cards_dir()
-
-
-def _local_appdata() -> Path:
-    value = os.environ.get("LOCALAPPDATA")
-    if value:
-        return Path(value)
-    return Path.home() / ".local" / "share"
-
-
-APP_DIR = _local_appdata() / "JazzyScripts" / APP["data_folder"]
-TEMP_DIR = APP_DIR / "temp"
+CARDS_DIR = SCRIPT_DIR / "cards"
+APP_DIR = SCRIPT_DIR
+TEMP_DIR = APP_DIR / "tmp" / "generation"
 STATE_DIR = APP_DIR / "state"
 STARTUP_FILE = STATE_DIR / APP["startup_file"]
 LOG_FILE = APP_DIR / APP["log_file"]
@@ -177,90 +144,15 @@ def log_exception(prefix: str) -> None:
     LOGGER.error("%s\n%s", prefix, traceback.format_exc())
 
 
-def _subprocess_options() -> Dict[str, Any]:
-    options: Dict[str, Any] = {
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.STDOUT,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-    }
-    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    if creation_flags:
-        options["creationflags"] = creation_flags
-    return options
-
-
-def _run_python_module(arguments: Sequence[str], timeout: int = 10 * 60) -> bool:
-    command = [sys.executable, "-m"] + list(arguments)
-    LOGGER.info("Starting Python command: %s", " ".join(command))
-    try:
-        completed = subprocess.run(command, timeout=timeout, **_subprocess_options())
-    except Exception:
-        log_exception("Could not start the Python command")
-        return False
-    output = str(completed.stdout or "").strip()
-    if output:
-        LOGGER.info("Python command output\n%s", output[-12000:])
-    return completed.returncode == 0
-
-
-def ensure_python_module(
-    import_name: str,
-    package_name: str = "",
-    *,
-    publish_startup_status: bool = True,
-) -> Any:
-    """Import a module and install it through pip when necessary."""
-
+def ensure_python_module(import_name: str, package_name: str = "", *, publish_startup_status: bool = True) -> Any:
+    """Use only dependencies installed by install_runtime.bat."""
     try:
         return importlib.import_module(import_name)
-    except ImportError:
-        pass
-
-    package = package_name or import_name
-    LOGGER.info(
-        "Module %s was not found; starting automatic installation of %s",
-        import_name,
-        package,
-    )
-    if publish_startup_status:
-        write_startup_status("installing", package)
-
-    if not _run_python_module(["pip", "--version"], timeout=60):
-        LOGGER.info("pip is unavailable; running ensurepip")
-        if not _run_python_module(["ensurepip", "--upgrade"], timeout=5 * 60):
-            raise UserVisibleError(
-                f"Could not prepare pip to install module {package}. "
-                f"Details: {LOG_FILE}"
-            )
-
-    installed = _run_python_module(
-        ["pip", "install", "--disable-pip-version-check", package]
-    )
-    if not installed:
-        LOGGER.info("Regular installation failed; retrying with --user")
-        installed = _run_python_module(
-            ["pip", "install", "--user", "--disable-pip-version-check", package]
-        )
-    if not installed:
-        raise UserVisibleError(
-            f"Could not automatically install Python module {package}. "
-            f"Check the internet connection and log: {LOG_FILE}"
-        )
-
-    importlib.invalidate_caches()
-    try:
-        module = importlib.import_module(import_name)
     except ImportError as exc:
         raise UserVisibleError(
-            f"Module {package} was installed, but Python could not import it. "
-            f"Restart {APP_NAME}. Log: {LOG_FILE}"
+            f"Required Python module {package_name or import_name} is unavailable. "
+            f"Run install_runtime.bat. Log: {LOG_FILE}"
         ) from exc
-    LOGGER.info("Module %s was installed and loaded successfully", package)
-    if publish_startup_status:
-        write_startup_status("starting", "Preparing required Python modules")
-    return module
 
 
 REQUESTS: Any = None
@@ -2566,7 +2458,10 @@ def initialize_server_runtime() -> None:
 
 def start_local_server() -> None:
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if os.name == "nt":
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         server.bind((API_HOST, API_RECEIVE_PORT))
     except OSError as exc:
@@ -2632,11 +2527,42 @@ def start_local_server() -> None:
         LOGGER.info("%s stopped", APP_NAME)
 
 
+def run_private_server() -> None:
+    # Keep one process per runtime. The installer checks the same byte lock
+    # before modifying Python, even while the server is starting or stopping.
+    lock_path = SCRIPT_DIR / "server.lock"
+    with lock_path.open("a+b") as lock:
+        lock.seek(0, os.SEEK_END)
+        if lock.tell() == 0:
+            lock.write(b"0")
+            lock.flush()
+        lock.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return
+        else:
+            import fcntl
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+        if (SCRIPT_DIR.parent / "install.lock").exists():
+            write_startup_status("error", "Runtime installation is in progress. Try again after it completes.")
+            return
+        if not (SCRIPT_DIR / "runtime_version.txt").is_file():
+            write_startup_status("error", "Runtime installation is incomplete. Run install_runtime.bat.")
+            return
+        write_startup_status("starting", "Starting Python API")
+        try:
+            start_local_server()
+        except Exception as exc:
+            log_exception("Critical startup error")
+            write_startup_status("error", str(exc) or exc.__class__.__name__)
+
+
 if __name__ == "__main__":
     multiprocessing.freeze_support()
-    write_startup_status("starting", "Starting Python API")
-    try:
-        start_local_server()
-    except Exception as exc:
-        log_exception("Critical startup error")
-        write_startup_status("error", str(exc) or exc.__class__.__name__)
+    run_private_server()

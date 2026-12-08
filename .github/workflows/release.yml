@@ -82,6 +82,7 @@ jobs:
           cp "install_runtime.bat" "${PACKAGE_DIR}/"
           cp "README.md" "${PACKAGE_DIR}/"
           cp -R "Photoshop-files" "${PACKAGE_DIR}/"
+          cp -R "runtime-files" "${PACKAGE_DIR}/"
           cp -R "advanced" "${PACKAGE_DIR}/"
 
           find "${PACKAGE_DIR}" -type d -name "__pycache__" -prune -exec rm -rf {} +
