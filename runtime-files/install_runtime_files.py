@@ -86,11 +86,27 @@ def migrate_preferences(root):
     write_checked(marker, b'{"completed": true}\n')
 
 
+def restore_legacy_venv(root):
+    legacy = root.parent / 'venv.legacy'
+    if not legacy.is_dir():
+        return
+    for name in (MANIFEST, MIGRATION, 'state/translation.json', 'remote-api-img2img.log',
+                 'remote-api-img2img.log.1', 'remote-api-img2img.log.2'):
+        source = legacy / name
+        if source.is_file():
+            copy_checked(source, root / name)
+    for source in (legacy / 'cards').rglob('*'):
+        if source.is_file():
+            copy_checked(source, root / source.relative_to(legacy))
+    print(f'Preserved provider and model cards and translation preferences from: {legacy}')
+
+
 def install(payload, root, installer):
     for name in FILES:
         if not (payload / name).is_file():
             raise FileNotFoundError(payload / name)
     root.mkdir(parents=True, exist_ok=True)
+    restore_legacy_venv(root)
     install_cards(payload, root)
     migrate_preferences(root)
     for name in FILES:

@@ -33,7 +33,7 @@ var APP = {
         property: "generationSettings"
     }
 },
-    VER = "0.127",
+    VER = "0.129",
     SETTINGS_DATA_VERSION = 2,
     ACTION_DATA_VERSION = 5,
     // Отладочный флаг должен оставаться false в рабочей сборке. При true
